@@ -180,7 +180,14 @@ struct TestCase {
     const char* name;
 };
 
-static bool run_test(const TestCase& tc) {
+struct TestResult {
+    bool ok_dv;
+    bool ok_dq;
+    bool ok_dk;
+    bool all_ok() const { return ok_dv && ok_dq && ok_dk; }
+};
+
+static TestResult run_test(const TestCase& tc) {
     std::cout << "\n========== " << tc.name << " ==========" << std::endl;
     std::cout << "  sq=" << tc.seq_len_q
               << " skv=" << tc.seq_len_kv
@@ -224,7 +231,7 @@ static bool run_test(const TestCase& tc) {
             tc.seq_len_q, tc.seq_len_kv, tc.num_heads, tc.head_dim, tc.topk,
             dq_user.data(), dk_user.data(), dv_user.data());
 
-    /* Compare */
+    /* Compare each gradient independently */
     const float rtol = 1e-3f;
     const float atol = 1e-4f;
 
@@ -236,26 +243,23 @@ static bool run_test(const TestCase& tc) {
     float rel_dk = max_rel_error(dk_ref.data(), dk_user.data(), kv_size);
     float rel_dv = max_rel_error(dv_ref.data(), dv_user.data(), kv_size);
 
-    std::cout << "  dQ  abs_err=" << err_dq << "  rel_err=" << rel_dq << std::endl;
-    std::cout << "  dK  abs_err=" << err_dk << "  rel_err=" << rel_dk << std::endl;
-    std::cout << "  dV  abs_err=" << err_dv << "  rel_err=" << rel_dv << std::endl;
+    bool ok_dv = !(rel_dv > rtol && err_dv > atol);
+    bool ok_dq = !(rel_dq > rtol && err_dq > atol);
+    bool ok_dk = !(rel_dk > rtol && err_dk > atol);
 
-    bool pass = true;
-    if (rel_dq > rtol && err_dq > atol) {
-        std::cout << "  FAIL: dQ mismatch!" << std::endl;
-        pass = false;
-    }
-    if (rel_dk > rtol && err_dk > atol) {
-        std::cout << "  FAIL: dK mismatch!" << std::endl;
-        pass = false;
-    }
-    if (rel_dv > rtol && err_dv > atol) {
-        std::cout << "  FAIL: dV mismatch!" << std::endl;
-        pass = false;
-    }
+    std::cout << "  dV  abs_err=" << err_dv << " rel_err=" << rel_dv << (ok_dv ? "  PASS" : "  FAIL") << std::endl;
+    std::cout << "  dQ  abs_err=" << err_dq << " rel_err=" << rel_dq << (ok_dq ? "  PASS" : "  FAIL") << std::endl;
+    std::cout << "  dK  abs_err=" << err_dk << " rel_err=" << rel_dk << (ok_dk ? "  PASS" : "  FAIL") << std::endl;
 
-    if (pass) std::cout << "  PASS" << std::endl;
-    return pass;
+    bool pass = ok_dv && ok_dq && ok_dk;
+    if (!pass) {
+        std::cout << "  (partial: dV=" << (ok_dv ? "OK" : "BAD")
+                  << " dQ=" << (ok_dq ? "OK" : "BAD")
+                  << " dK=" << (ok_dk ? "OK" : "BAD") << ")" << std::endl;
+    } else {
+        std::cout << "  ALL PASS" << std::endl;
+    }
+    return {ok_dv, ok_dq, ok_dk};
 }
 
 /* ================================================================ */
@@ -319,14 +323,20 @@ int main() {
         {8,  16,  8, 16,  4, 2, "many_heads"},
     };
 
-    int passed = 0;
+    int passed_all = 0, passed_dv = 0, passed_dv_dq = 0;
     for (const auto& tc : tests) {
-        if (run_test(tc)) passed++;
+        TestResult r = run_test(tc);
+        if (r.ok_dv) ++passed_dv;
+        if (r.ok_dv && r.ok_dq) ++passed_dv_dq;
+        if (r.all_ok()) ++passed_all;
     }
 
     std::cout << "\n========================================" << std::endl;
-    std::cout << passed << "/" << tests.size() << " tests passed." << std::endl;
+    std::cout << tests.size() << " tests total\n";
+    std::cout << "  dV    OK: " << passed_dv << "/" << tests.size() << "\n";
+    std::cout << "  dV+dQ OK: " << passed_dv_dq << "/" << tests.size() << "\n";
+    std::cout << "  ALL   OK: " << passed_all << "/" << tests.size() << std::endl;
     std::cout << "========================================" << std::endl;
 
-    return (passed == static_cast<int>(tests.size())) ? 0 : 1;
+    return (passed_all == static_cast<int>(tests.size())) ? 0 : 1;
 }
